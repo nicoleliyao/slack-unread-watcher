@@ -1,0 +1,18 @@
+[Unit]
+Description=Slack Unread Watcher
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/slack-unread-watcher
+Environment=NODE_ENV=production
+EnvironmentFile=/opt/slack-unread-watcher/.env
+ExecStart=/usr/bin/node /opt/slack-unread-watcher/dist/index.js
+Restart=always
+RestartSec=10
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

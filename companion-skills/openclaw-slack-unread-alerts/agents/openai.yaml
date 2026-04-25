@@ -1,0 +1,4 @@
+interface:
+  display_name: "Slack Unread Alerts"
+  short_description: "Deploy unread-only Slack alerts via OpenClaw"
+  default_prompt: "Use $openclaw-slack-unread-alerts to install or update a Slack unread-only watcher on an OpenClaw EC2 host."
