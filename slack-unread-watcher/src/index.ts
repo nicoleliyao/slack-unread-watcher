@@ -43,6 +43,31 @@ function formatAlertMessage(status: UnreadStatus): string {
   return `${countText}.${sourceText}${threadText} Please check Slack.`;
 }
 
+function formatHealthAlertMessage(error: unknown): string {
+  const detail = error instanceof Error ? error.message : "Unknown watcher error.";
+  return `Slack watcher needs attention. Its browser session or automation connection dropped, so Slack unread monitoring is paused. Error: ${detail}`;
+}
+
+function shouldSendHealthAlert(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+
+  const detail = `${error.name} ${error.message}`.toLowerCase();
+  const patterns = [
+    "targetclosederror",
+    "browser has been closed",
+    "context or browser has been closed",
+    "cdp",
+    "connectovercdp",
+    "timed out waiting for openclaw browser profile",
+    "failed to start chrome cdp",
+    "did not expose a cdp url"
+  ];
+
+  return patterns.some((pattern) => detail.includes(pattern));
+}
+
 async function main(): Promise<void> {
   const config = loadConfig();
   const openClaw = config.browserBackend === "openclaw" || config.notifier === "openclaw_telegram"
@@ -62,6 +87,7 @@ async function main(): Promise<void> {
   let checkCount = 0;
   let lastAlertAt = 0;
   let loginInstructionShown = false;
+  let healthAlertActive = false;
 
   const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
     if (stopped) {
@@ -99,6 +125,7 @@ async function main(): Promise<void> {
       const status = await watcher.checkUnread();
       checkCount += 1;
       loginInstructionShown = false;
+      healthAlertActive = false;
 
       if (checkCount % config.statusLogEveryChecks === 0) {
         logger.info({ checkCount, status }, "Watcher heartbeat.");
@@ -136,6 +163,15 @@ async function main(): Promise<void> {
         }
       } else {
         logger.error({ err: error }, "Watcher check failed.");
+        if (!healthAlertActive && shouldSendHealthAlert(error)) {
+          try {
+            await notifier.notify(formatHealthAlertMessage(error));
+            healthAlertActive = true;
+            logger.warn("Watcher health alert sent.");
+          } catch (notifyError) {
+            logger.error({ err: notifyError }, "Failed to send watcher health alert.");
+          }
+        }
       }
     }
 

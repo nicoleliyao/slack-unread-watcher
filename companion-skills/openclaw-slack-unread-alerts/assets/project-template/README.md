@@ -23,6 +23,7 @@ This project only checks unread signals such as the page title unread count, unr
 - First successful check establishes a baseline so existing unread items do not immediately alert after a restart
 - OpenClaw Telegram, direct Telegram, generic webhook, WeCom, and console notifiers
 - Cooldown logic to avoid alert spam
+- One-time health alert when the Slack browser session/CDP connection drops and monitoring pauses
 - Graceful shutdown and basic retry behavior
 - `systemd` service template and optional PM2 config
 
@@ -146,11 +147,18 @@ It only alerts when:
 
 - unread state changes from `false` to `true`, or
 - unread count increases
+- the watcher loses its Slack browser/CDP session and monitoring pauses
 
 Typical alert shape:
 
 ```text
 Slack has 3 unread items. Sources: #general, Alice. Threads also has unread replies. Please check Slack.
+```
+
+Health alert shape:
+
+```text
+Slack watcher needs attention. Its browser session or automation connection dropped, so Slack unread monitoring is paused. Error: browserContext.newPage: Target page, context or browser has been closed
 ```
 
 The exact source names depend on what Slack exposes in the visible sidebar. The watcher does not open conversations or read message bodies.

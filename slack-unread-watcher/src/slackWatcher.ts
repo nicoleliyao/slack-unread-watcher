@@ -177,7 +177,7 @@ export class SlackWatcher {
   private async detectUnread(page: Page): Promise<UnreadStatus> {
     return await page.evaluate<UnreadStatus>(() => {
       const normalizeText = (value: string): string => value.replace(/\s+/g, " ").trim();
-      const uniqueSources = new Set<string>();
+      const unreadEntries = new Map<string, { sourceName: string; count: number; isThread: boolean }>();
 
       const titleMatch = document.title.match(/^\((\d+)\)\s*/);
 
@@ -199,8 +199,7 @@ export class SlackWatcher {
         return treeItem;
       };
 
-      const extractSourceName = (element: Element): string | null => {
-        const container = getConversationTreeItem(element);
+      const extractSourceName = (container: Element): string | null => {
         if (!container || !isVisible(container)) {
           return null;
         }
@@ -227,62 +226,92 @@ export class SlackWatcher {
         return sourceName.trim();
       };
 
-      const getBadgeCount = (element: Element): number => {
-        const treeItem = getConversationTreeItem(element);
-        if (!treeItem) {
-          return 0;
+      const isExplicitUnreadSignal = (element: Element): boolean => {
+        const ariaLabel = (element.getAttribute("aria-label") ?? "").toLowerCase();
+        const dataQa = (element.getAttribute("data-qa") ?? "").toLowerCase();
+        const className = String(element.className ?? "").toLowerCase();
+        const combined = `${ariaLabel} ${dataQa} ${className}`;
+
+        if (combined.includes("presence_indicator")) {
+          return false;
         }
 
-        const combined = normalizeText(
-          [
-            element.getAttribute("aria-label") ?? "",
-            element.getAttribute("data-qa") ?? "",
-            element.textContent ?? ""
-          ].join(" ")
-        );
-        const match = combined.match(/\b(\d+)\b/);
+        if (ariaLabel.includes("notifications snoozed")) {
+          return false;
+        }
 
-        return match ? Number.parseInt(match[1], 10) : 1;
+        return combined.includes("unread")
+          || className.includes("p-channel_sidebar__badge")
+          || className.includes("p-channel_sidebar__link--unread");
       };
 
       const candidateSelectors = [
         '[data-qa*="unread"]',
-        '[data-qa*="badge"]',
-        '[data-qa*="notification"]',
         '[aria-label*="unread" i]',
-        '[aria-label*="notification" i]',
         '[class*="unread"]',
-        '[class*="badge"]',
-        '[class*="notification"]',
         '[class*="p-channel_sidebar__badge"]',
         '[class*="p-channel_sidebar__link--unread"]'
       ];
 
       const candidates = candidateSelectors.flatMap((selector) => Array.from(document.querySelectorAll(selector)));
-      let totalBadgeCount = 0;
-      let hasBadgeUnread = false;
-      let hasThreadActivity = false;
+
+      const getBadgeCount = (treeItem: Element): number => {
+        const readableNodes = Array.from(treeItem.querySelectorAll("*"))
+          .filter((node) => isVisible(node))
+          .map((node) => normalizeText(
+            [
+              node.getAttribute("aria-label") ?? "",
+              node.getAttribute("data-qa") ?? "",
+              node.textContent ?? ""
+            ].join(" ")
+          ))
+          .filter(Boolean);
+
+        for (const content of readableNodes) {
+          const match = content.match(/\bunread\b.*?\b(\d+)\b|\b(\d+)\b.*?\bunread\b/i);
+          if (match) {
+            return Number.parseInt(match[1] ?? match[2], 10);
+          }
+        }
+
+        const numericLeaf = Array.from(treeItem.querySelectorAll("*"))
+          .filter((node) => node.children.length === 0 && isVisible(node))
+          .map((node) => normalizeText(node.textContent ?? ""))
+          .find((text) => /^\d+$/.test(text));
+
+        return numericLeaf ? Number.parseInt(numericLeaf, 10) : 1;
+      };
 
       for (const element of candidates) {
-        if (!isVisible(element)) {
+        if (!isVisible(element) || !isExplicitUnreadSignal(element)) {
           continue;
         }
 
-        const sourceName = extractSourceName(element);
+        const treeItem = getConversationTreeItem(element);
+        if (!treeItem) {
+          continue;
+        }
+
+        const sourceName = extractSourceName(treeItem);
         if (!sourceName) {
           continue;
         }
 
-        hasBadgeUnread = true;
-        totalBadgeCount += getBadgeCount(element);
-        uniqueSources.add(sourceName);
-
-        if (/^threads?$/i.test(sourceName)) {
-          hasThreadActivity = true;
-        }
+        const itemKey = treeItem.getAttribute("data-item-key")
+          ?? treeItem.getAttribute("id")
+          ?? sourceName;
+        const current = unreadEntries.get(itemKey);
+        unreadEntries.set(itemKey, {
+          sourceName,
+          count: Math.max(current?.count ?? 0, getBadgeCount(treeItem)),
+          isThread: /^threads?$/i.test(sourceName)
+        });
       }
 
-      const unreadSources = Array.from(uniqueSources).slice(0, 12);
+      const unreadSources = Array.from(unreadEntries.values()).map((entry) => entry.sourceName).slice(0, 12);
+      const totalBadgeCount = Array.from(unreadEntries.values()).reduce((sum, entry) => sum + entry.count, 0);
+      const hasBadgeUnread = unreadEntries.size > 0;
+      const hasThreadActivity = Array.from(unreadEntries.values()).some((entry) => entry.isThread);
       const titleCount = titleMatch ? Number.parseInt(titleMatch[1], 10) : undefined;
       if (titleCount || hasBadgeUnread) {
         return {
